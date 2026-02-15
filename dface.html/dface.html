@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face Recognition App</title>
+    <!-- TensorFlow & Face-api libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.11.0/dist/tf.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #333;
+            min-height: 100vh;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .face-recognition-container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 10px 50px rgba(0, 0, 0, 0.3);
+            padding: 40px;
+            max-width: 800px;
+            width: 100%;
+        }
+
+        h1 {
+            text-align: center;
+            color: #667eea;
+            margin-bottom: 30px;
+            font-size: 2.5em;
+        }
+
+        .video-container {
+            position: relative;
+            width: 100%;
+            max-width: 600px;
+            margin: 0 auto 30px;
+            background: #000;
+            border-radius: 15px;
+            overflow: hidden;
+        }
+
+        video {
+            width: 100%;
+            display: block;
+        }
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 30px;
+            justify-content: center;
+            flex-wrap: wrap;
+        }
+
+        button {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 1em;
+            border-radius: 25px;
+            cursor: pointer;
+            transition: opacity 0.3s ease;
+            font-weight: bold;
+        }
+
+        button:hover {
+            opacity: 0.9;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .results {
+            background: #f9f9f9;
+            border-radius: 15px;
+            padding: 20px;
+            margin-top: 30px;
+        }
+
+        .results h2 {
+            color: #667eea;
+            margin-bottom: 15px;
+            font-size: 1.5em;
+        }
+
+        .detection-info {
+            background: white;
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 10px;
+            border-left: 4px solid #667eea;
+        }
+
+        .detection-info p {
+            margin: 8px 0;
+            color: #555;
+        }
+
+        .label {
+            font-weight: bold;
+            color: #667eea;
+        }
+
+        .loading {
+            text-align: center;
+            color: #667eea;
+            font-size: 1.1em;
+            margin: 20px 0;
+        }
+
+        .status {
+            text-align: center;
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+        }
+
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
+        .status.info {
+            background: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+    </style>
+</head>
+<body>
+    <div class="face-recognition-container">
+        <h1>👤 Face Recognition</h1>
+        
+        <div id="status" class="status info" style="display: none;"></div>
+        
+        <div class="video-container">
+            <video id="video" autoplay playsinline></video>
+            <canvas id="canvas"></canvas>
+        </div>
+
+        <div class="controls">
+            <button id="startBtn" onclick="startCamera()">📹 Start Camera</button>
+            <button id="stopBtn" onclick="stopCamera()" disabled>⏹️ Stop Camera</button>
+            <button id="detectBtn" onclick="detectFaces()" disabled>🔍 Detect Faces</button>
+        </div>
+
+        <div class="results" id="results" style="display: none;">
+            <h2>Detection Results</h2>
+            <div id="detectionData"></div>
+        </div>
+    </div>
+
+    <script>
+        let stream = null;
+        let detecting = false;
+        let modelsLoaded = false;
+
+        async function loadModels() {
+            try {
+                showStatus('Loading face detection models...', 'info');
+                
+                const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+                
+                await Promise.all([
+                    faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+                    faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL),
+                    faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+                ]);
+                
+                modelsLoaded = true;
+                showStatus('Models loaded successfully!', 'success');
+            } catch (error) {
+                showStatus('Error loading models: ' + error.message, 'error');
+                console.error('Model loading error:', error);
+            }
+        }
+
+        async function startCamera() {
+            try {
+                if (!modelsLoaded) {
+                    showStatus('Please wait for models to load...', 'info');
+                    return;
+                }
+
+                const video = document.getElementById('video');
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { 
+                        width: { ideal: 640 }, 
+                        height: { ideal: 480 },
+                        facingMode: 'user'
+                    },
+                    audio: false
+                });
+                
+                video.srcObject = stream;
+                video.onloadedmetadata = () => {
+                    video.play();
+                };
+
+                showStatus('Camera started! Click "Detect Faces" to analyze.', 'success');
+                document.getElementById('startBtn').disabled = true;
+                document.getElementById('stopBtn').disabled = false;
+                document.getElementById('detectBtn').disabled = false;
+            } catch (error) {
+                showStatus('Camera error: ' + error.message, 'error');
+                console.error('Camera error:', error);
+            }
+        }
+
+        async function detectFaces() {
+            const video = document.getElementById('video');
+            const canvas = document.getElementById('canvas');
+            const detectionData = document.getElementById('detectionData');
+
+            if (!video.srcObject) {
+                showStatus('Please start the camera first!', 'error');
+                return;
+            }
+
+            try {
+                detecting = true;
+                document.getElementById('detectBtn').disabled = true;
+
+                // Ensure canvas dimensions match video
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+
+                if (canvas.width === 0 || canvas.height === 0) {
+                    showStatus('Video not ready. Please wait a moment and try again.', 'error');
+                    document.getElementById('detectBtn').disabled = false;
+                    detecting = false;
+                    return;
+                }
+
+                // Detect faces with tiny face detector for better performance
+                const detections = await faceapi
+                    .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions())
+                    .withFaceLandmarks()
+                    .withFaceExpressions()
+                    .withAgeAndGender();
+
+                // Setup canvas
+                const displaySize = { 
+                    width: canvas.width, 
+                    height: canvas.height 
+                };
+                faceapi.matchDimensions(canvas, displaySize);
+                const resizedDetections = faceapi.resizeResults(detections, displaySize);
+
+                // Draw on canvas
+                const ctx = canvas.getContext('2d');
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                
+                faceapi.draw.drawDetections(canvas, resizedDetections);
+                faceapi.draw.drawFaceLandmarks(canvas, resizedDetections);
+                faceapi.draw.drawFaceExpressions(canvas, resizedDetections);
+
+                // Display results
+                if (detections.length > 0) {
+                    let html = '';
+                    detections.forEach((detection, index) => {
+                        const { age, gender, genderProbability } = detection;
+                        const expressions = detection.expressions;
+                        const topExpression = Object.keys(expressions).reduce((a, b) =>
+                            expressions[a] > expressions[b] ? a : b
+                        );
+
+                        html += `
+                            <div class="detection-info">
+                                <p><span class="label">Face ${index + 1}:</span></p>
+                                <p>👤 Age: ${Math.round(age)} years</p>
+                                <p>👥 Gender: ${gender} (${(genderProbability * 100).toFixed(1)}%)</p>
+                                <p>😊 Expression: ${topExpression} (${(expressions[topExpression] * 100).toFixed(1)}%)</p>
+                            </div>
+                        `;
+                    });
+                    detectionData.innerHTML = html;
+                    showStatus(`✅ Found ${detections.length} face(s)!`, 'success');
+                } else {
+                    detectionData.innerHTML = '<p style="color: #999; padding: 20px; text-align: center;">😐 No faces detected. Try adjusting lighting or camera angle.</p>';
+                    showStatus('No faces detected', 'info');
+                }
+
+                document.getElementById('results').style.display = 'block';
+            } catch (error) {
+                showStatus('Detection error: ' + error.message, 'error');
+                console.error('Detection error:', error);
+            } finally {
+                detecting = false;
+                document.getElementById('detectBtn').disabled = false;
+            }
+        }
+
+        function stopCamera() {
+            const video = document.getElementById('video');
+            const canvas = document.getElementById('canvas');
+            
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+                stream = null;
+            }
+            
+            video.srcObject = null;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            document.getElementById('detectBtn').disabled = true;
+            document.getElementById('results').style.display = 'none';
+            showStatus('Camera stopped', 'info');
+        }
+
+        function showStatus(message, type) {
+            const statusEl = document.getElementById('status');
+            statusEl.textContent = message;
+            statusEl.className = `status ${type}`;
+            statusEl.style.display = 'block';
+            
+            if (type === 'success') {
+                setTimeout(() => statusEl.style.display = 'none', 4000);
+            }
+        }
+
+        // Load models on page load
+        window.addEventListener('load', () => {
+            loadModels();
+        });
+    </script>
+</body>
+</html>
